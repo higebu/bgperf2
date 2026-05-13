@@ -34,7 +34,7 @@ RUN git clone https://github.com/osrg/gobgp.git && cd gobgp && go mod download
 RUN cd gobgp && go install ./cmd/gobgpd
 RUN cd gobgp && go install ./cmd/gobgp
 RUN rm -rf /root/gobgp && cp /go/bin/gobgp /root/gobgp
-'''.format(checkout)
+'''
         super(GoBGP, cls).build_image(force, tag, nocache)
 
 

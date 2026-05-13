@@ -27,7 +27,8 @@ RUN cp gobgp /root
 
 
 FROM debian:bullseye
-WORKDIR /root 
+RUN apt-get update && apt-get install -y --no-install-recommends iproute2 && rm -rf /var/lib/apt/lists/*
+WORKDIR /root
 COPY --from=rust_builder /root/rustybgpd ./
 COPY --from=rust_builder /root/gobgp ./
 

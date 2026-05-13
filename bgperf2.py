@@ -48,6 +48,7 @@ from junos import Junos, JunosTarget
 from eos import Eos, EosTarget
 from tester import ExaBGPTester, BIRDTester
 from mrt_tester import GoBGPMRTTester, ExaBGPMrtTester
+from mup_tester import RustyBGPMUPTester, inject_all_testers
 from bgpdump2 import Bgpdump2, Bgpdump2Tester
 from monitor import Monitor
 from settings import dckr
@@ -283,6 +284,8 @@ def bench(args):
                 tester_class = ExaBGPTester
             elif tester_type == 'bird':
                 tester_class = BIRDTester
+            elif tester_type == 'rustybgp-mup':
+                tester_class = RustyBGPMUPTester
             elif tester_type == 'mrt':
                 if 'mrt_injector' not in tester:
                     mrt_injector = 'gobgp'
@@ -486,6 +489,14 @@ def bench(args):
         print(f"launched {i+1} testers")
         # if args.prefix_num >= 100_000:
         #     time.sleep(1)
+
+    if any(hasattr(t, 'inject_routes_from_host') for t in testers):
+        print('injecting MUP routes from host...')
+        inj = inject_all_testers(testers, conf['target'])
+        print('injected sent={0} elapsed={1:.2f}s rate={2:.0f}/s'.format(
+            inj['sent'], inj['elapsed'], inj['rate']))
+        if inj['errors']:
+            print('inject errors:', inj['errors'])
 
     f = open(args.output, 'w') if args.output else None
     cpu = 0
@@ -889,8 +900,8 @@ def gen_conf(args):
     mup_enabled = getattr(args, 'mup', False)
     mup_conf = None
     if mup_enabled:
-        if tester_type != 'exa':
-            sys.exit('--mup requires --tester-type exa (Phase 1 limitation)')
+        if tester_type not in ('exa', 'rustybgp-mup'):
+            sys.exit('--mup requires --tester-type exa or rustybgp-mup')
         mup_conf = {
             'enabled': True,
             'route-type': args.mup_route_type,
@@ -1017,7 +1028,7 @@ def gen_conf(args):
         configured_neighbors_cnt += 1
 
     print(f"Tester Type: {tester_type}")
-    if tester_type == 'exa' or tester_type == 'bird':
+    if tester_type in ('exa', 'bird'):
         tester_block = {
             'name': 'tester',
             'type': tester_type,
@@ -1026,6 +1037,20 @@ def gen_conf(args):
         if mup_conf:
             tester_block['mup'] = mup_conf
         conf['testers'] = [tester_block]
+    elif tester_type == 'rustybgp-mup':
+        # rustybgpd cannot host multiple sessions to the same target
+        # remote address, and its gRPC server is hard-wired to port
+        # 50051.  Spread peers across containers, one rustybgpd each.
+        conf['testers'] = []
+        for router_id, nb in neighbors.items():
+            block = {
+                'name': 'rustybgp-mup-{0}'.format(router_id),
+                'type': tester_type,
+                'neighbors': {router_id: nb},
+            }
+            if mup_conf:
+                block['mup'] = mup_conf
+            conf['testers'].append(block)
     else:
         conf['testers'] = neighbor_num*[None]
         
@@ -1127,6 +1152,11 @@ def create_args_parser(main=True):
                             help='Base IPv4 endpoint for T1ST/T2ST routes (default: 10.99.0.0)')
         parser.add_argument('--mup-qfi', default=9, type=int,
                             help='QoS Flow Identifier for T1ST routes (default: 9)')
+        # tester-type lives in add_gen_conf_args so both `bench` and
+        # `config` know which kind of tester block to emit.
+        parser.add_argument('-g', '--tester-type',
+                            choices=['exa', 'bird', 'gobgp', 'bgpdump2', 'rustybgp-mup'],
+                            default='bird')
 
     parser_bench = s.add_parser('bench', help='run benchmarks')
     parser_bench.add_argument('-t', '--target', choices=['gobgp', 'bird',  'frr_c', 'rustybgp', 
@@ -1135,7 +1165,8 @@ def create_args_parser(main=True):
     parser_bench.add_argument('--mrt-file', type=str, 
                               help='mrt file, requires absolute path')
     parser_bench.add_argument('--license_file', type=str, help='filename of license necesary for EOS', default=None)
-    parser_bench.add_argument('-g', '--tester-type', choices=['exa', 'bird', 'gobgp', 'bgpdump2'], default='bird')
+    # -g/--tester-type is registered by add_gen_conf_args so the config
+    # subcommand can use it too.
     parser_bench.add_argument('--docker-network-name', help='Docker network name; this is the name given by \'docker network ls\'')
     parser_bench.add_argument('--bridge-name', help='Linux bridge name of the '
                               'interface corresponding to the Docker network; '

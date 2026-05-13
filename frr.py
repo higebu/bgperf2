@@ -183,11 +183,18 @@ no bgp ebgp-requires-policy
         else:
             cmd = "vtysh -c 'sh ip bgp summary json'"
             section = 'ipv4Unicast'
-        neighbor_received_output = self.local(cmd)
-        if neighbor_received_output:
-            neighbor_received_output = json.loads(neighbor_received_output.decode('utf-8'))
+        raw = self.local(cmd)
+        if not raw:
+            return neighbors_received, neighbors_accepted
+        try:
+            data = json.loads(raw.decode('utf-8'))
+        except (json.JSONDecodeError, AttributeError):
+            # vtysh occasionally emits a non-JSON warning header before
+            # the body (e.g. when frr.conf is being reloaded by another
+            # vtysh).  Treat as a transient sample and report empty.
+            return neighbors_received, neighbors_accepted
 
-        peers = neighbor_received_output.get(section, {}).get('peers', {})
+        peers = data.get(section, {}).get('peers', {})
         for n in peers.keys():
             neighbors_accepted[n] = peers[n].get('pfxRcd', 0)
         return neighbors_received, neighbors_accepted

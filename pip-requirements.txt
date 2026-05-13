@@ -13,4 +13,6 @@ matplotlib
 numpy
 toml
 textfsm
+grpcio
+protobuf
 
