@@ -18,6 +18,28 @@ from exabgp import ExaBGP
 from bird import BIRD
 from  settings import dckr
 from subprocess import check_output, Popen, PIPE
+import netaddr
+
+
+def _strip_prefix_len(path):
+    return path.split('/', 1)[0]
+
+
+def _gen_mup_t1st_line(ue_prefix, rd, teid, qfi, endpoint, source, next_hop, rt):
+    return (
+        "      mup mup-t1st {ue} rd {rd} teid {teid} qfi {qfi} "
+        "endpoint {ep} source {src} next-hop {nh} "
+        "extended-community [ target:{rt} ];\n"
+    ).format(ue=ue_prefix, rd=rd, teid=teid, qfi=qfi,
+             ep=endpoint, src=source, nh=next_hop, rt=rt)
+
+
+def _gen_mup_t2st_line(endpoint_addr, rd, teid, next_hop, rt, mup_ec):
+    return (
+        "      mup mup-t2st {ep} rd {rd} teid {teid}/32 "
+        "next-hop {nh} extended-community [ target:{rt} mup:{mup_ec} ];\n"
+    ).format(ep=endpoint_addr, rd=rd, teid=teid,
+             nh=next_hop, rt=rt, mup_ec=mup_ec)
 
 
 class ExaBGPTester(Tester, ExaBGP):
@@ -29,33 +51,95 @@ class ExaBGPTester(Tester, ExaBGP):
 
     def configure_neighbors(self, target_conf):
         peers = list(self.conf.get('neighbors', {}).values())
+        mup_conf = self.conf.get('mup')
 
         for p in peers:
             with open('{0}/{1}.conf'.format(self.host_dir, p['router-id']), 'w') as f:
                 local_address = p['local-address']
-                config = '''neighbor {0} {{
+                if mup_conf:
+                    self._write_mup_neighbor(f, p, target_conf, local_address, mup_conf)
+                else:
+                    self._write_unicast_neighbor(f, p, target_conf, local_address)
+
+    def _write_unicast_neighbor(self, f, p, target_conf, local_address):
+        config = '''neighbor {0} {{
     peer-as {1};
     router-id {2};
     local-address {3};
     local-as {4};
     static {{
 '''.format(target_conf['local-address'], target_conf['as'],
-               p['router-id'], local_address, p['as'])
-                f.write(config)
-                for path in p['paths']:
-                    f.write('      route {0} next-hop {1};\n'.format(path, local_address))
-                f.write('''   }
+           p['router-id'], local_address, p['as'])
+        f.write(config)
+        for path in p['paths']:
+            f.write('      route {0} next-hop {1};\n'.format(path, local_address))
+        f.write('''   }
+}''')
+
+    def _write_mup_neighbor(self, f, p, target_conf, local_address, mup_conf):
+        config = '''neighbor {0} {{
+    peer-as {1};
+    router-id {2};
+    local-address {3};
+    local-as {4};
+    family {{
+        ipv4 mup;
+    }}
+    announce {{
+        ipv4 {{
+'''.format(target_conf['local-address'], target_conf['as'],
+           p['router-id'], local_address, p['as'])
+        f.write(config)
+
+        route_type = mup_conf.get('route-type', 't1st')
+        rd = mup_conf['rd-base']
+        rt = mup_conf['rt-base']
+        qfi = mup_conf.get('qfi', 9)
+        endpoint_base = netaddr.IPAddress(mup_conf['endpoint-base'])
+        rt_asn = rt.split(':')[0]
+        mup_offset = p.get('mup-offset', 0)
+
+        for idx, path in enumerate(p['paths']):
+            teid = mup_offset + idx + 1
+            endpoint = str(endpoint_base + mup_offset + idx)
+            if route_type == 't1st':
+                f.write(_gen_mup_t1st_line(
+                    ue_prefix=path, rd=rd, teid=teid, qfi=qfi,
+                    endpoint=endpoint, source=local_address,
+                    next_hop=local_address, rt=rt))
+            elif route_type == 't2st':
+                mup_ec = '{0}:{1}'.format(rt_asn, teid)
+                f.write(_gen_mup_t2st_line(
+                    endpoint_addr=_strip_prefix_len(path), rd=rd,
+                    teid=teid, next_hop=local_address,
+                    rt=rt, mup_ec=mup_ec))
+            else:
+                raise ValueError('unsupported mup route-type: {0}'.format(route_type))
+
+        f.write('''        }
+    }
 }''')
 
     def get_startup_cmd(self):
         startup = ['''#!/bin/bash
 ulimit -n 65536''']
         peers = list(self.conf.get('neighbors', {}).values())
+        # ExaBGP 5.x reorganised the CLI into subcommands and silently
+        # drops the `[exabgp.daemon]` env section, so we go via an
+        # explicit env file plus the `server -d` form.
         for p in peers:
-            startup.append('''env exabgp.log.destination={0}/{1}.log \
-exabgp.daemon.daemonize=true \
-exabgp.daemon.user=root \
-exabgp {0}/{1}.conf'''.format(self.guest_dir, p['router-id']))
+            env_path = '{0}/{1}.env'.format(self.guest_dir, p['router-id'])
+            startup.append('''cat > {env} <<'EOF'
+[exabgp.daemon]
+daemonize = true
+user = 'root'
+
+[exabgp.log]
+destination = '{0}/{1}.log'
+all = true
+EOF'''.format(self.guest_dir, p['router-id'], env=env_path))
+            startup.append('EXABGP_ENVFILE={env} exabgp server -d {0}/{1}.conf'.format(
+                self.guest_dir, p['router-id'], env=env_path))
         return '\n'.join(startup)
 
 

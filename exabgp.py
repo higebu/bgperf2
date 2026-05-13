@@ -27,27 +27,31 @@ class ExaBGP(Container):
     @classmethod
     def build_image(cls, force=False, tag='bgperf/exabgp', checkout='HEAD', nocache=False):
         cls.dockerfile = '''
-FROM python:3-buster
+FROM python:3.13-bookworm
 
 
 ENV PYTHONPATH "/tmp/exabgp/src"
 
-RUN apt update \
-    && apt -y dist-upgrade \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends iproute2 git \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
 
 ADD . /tmp/exabgp
 WORKDIR /tmp/exabgp
 RUN ln -s src/exabgp exabgp
 
-RUN echo Building exabgp 
+RUN echo Building exabgp
 RUN pip3 install --upgrade pip setuptools wheel
-RUN pip3 install exabgp
+# Install from GitHub 5.0 branch: BGP-MUP NLRI support is present
+# and stable here.  PyPI's latest 4.2.x lacks announce/mup.py, and
+# main (6.x dev) currently crashes when processing the BGP-MUP
+# End-of-RIB ('EOR' object has no attribute 'data').
+RUN git clone --branch 5.0 https://github.com/Exa-Networks/exabgp.git /opt/exabgp && pip3 install /opt/exabgp
 WORKDIR /root
 
 RUN ln -s /root/exabgp /exabgp
 #ENTRYPOINT ["/bin/bash"]
-'''.format(checkout)
+'''
         super(ExaBGP, cls).build_image(force, tag, nocache)
 
 
@@ -61,24 +65,24 @@ class ExaBGP_MRTParse(Container):
     @classmethod
     def build_image(cls, force=False, tag='bgperf/exabgp_mrtparse', checkout='HEAD', nocache=False):
         cls.dockerfile = '''
-FROM python:3-slim-buster
+FROM python:3.13-slim-bookworm
 
 ENV PYTHONPATH "/tmp/exabgp/src"
 
-RUN apt update \
-    && apt -y dist-upgrade \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends iproute2 git \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
 
 ADD . /tmp/exabgp
 WORKDIR /tmp/exabgp
 RUN ln -s src/exabgp exabgp
 
-RUN echo Building exabgp 
+RUN echo Building exabgp
 RUN pip3 install --upgrade pip setuptools wheel
-RUN pip3 install exabgp
+RUN git clone --branch 5.0 https://github.com/Exa-Networks/exabgp.git /opt/exabgp && pip3 install /opt/exabgp
 WORKDIR /root
 
 RUN ln -s /root/exabgp /exabgp
 ENTRYPOINT ["/bin/bash"]
-'''.format(checkout)
+'''
         super(ExaBGP_MRTParse, cls).build_image(force, tag, nocache)

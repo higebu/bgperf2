@@ -859,7 +859,7 @@ def gen_conf(args):
     prefix_list = args.prefix_list_num
     community_list = args.community_list_num
     ext_community_list = args.ext_community_list_num
-    tester_type = args.tester_type
+    tester_type = getattr(args, 'tester_type', 'exa')
 
 
     local_address_prefix = netaddr.IPNetwork(args.local_address_prefix)
@@ -885,7 +885,23 @@ def gen_conf(args):
         monitor_router_id = monitor_local_address
 
     filter_test = args.filter_test if 'filter_test' in args else None
-    
+
+    mup_enabled = getattr(args, 'mup', False)
+    mup_conf = None
+    if mup_enabled:
+        if tester_type != 'exa':
+            sys.exit('--mup requires --tester-type exa (Phase 1 limitation)')
+        mup_conf = {
+            'enabled': True,
+            'route-type': args.mup_route_type,
+            'srv6-locator-name': args.srv6_locator_name,
+            'srv6-locator-prefix': args.srv6_locator_prefix,
+            'rd-base': args.mup_rd_base,
+            'rt-base': args.mup_rt_base,
+            'endpoint-base': args.mup_endpoint_base,
+            'qfi': args.mup_qfi,
+        }
+
     conf = {}
     conf['local_prefix'] = str(local_address_prefix)
     conf['target'] = {
@@ -894,7 +910,10 @@ def gen_conf(args):
         'local-address': str(target_local_address),
         'single-table': args.single_table,
     }
-    if args.license_file:
+    if mup_conf:
+        conf['mup'] = mup_conf
+        conf['target']['mup'] = mup_conf
+    if getattr(args, 'license_file', None):
         conf['target']['license_file'] = args.license_file
 
     if args.target_config_file:
@@ -910,6 +929,8 @@ def gen_conf(args):
         'local-address': str(monitor_local_address),
         'check-points': [prefix * neighbor_num],
     }
+    if mup_conf:
+        conf['monitor']['mup'] = mup_conf
 
     mrt_injector = None
     if tester_type == 'gobgp' or tester_type == 'bgpdump2':
@@ -991,19 +1012,24 @@ def gen_conf(args):
                 args.filter_type: assignment,
             },
         }
+        if mup_conf:
+            neighbors[router_id]['mup-offset'] = configured_neighbors_cnt * prefix
         configured_neighbors_cnt += 1
 
     print(f"Tester Type: {tester_type}")
     if tester_type == 'exa' or tester_type == 'bird':
-        conf['testers'] = [{
+        tester_block = {
             'name': 'tester',
             'type': tester_type,
             'neighbors': neighbors,
-        }]
+        }
+        if mup_conf:
+            tester_block['mup'] = mup_conf
+        conf['testers'] = [tester_block]
     else:
         conf['testers'] = neighbor_num*[None]
         
-        mrt_file = args.mrt_file 
+        mrt_file = getattr(args, 'mrt_file', None)
         if not mrt_file:
             print("Need to provide an mrtfile to send")
             exit(1)
@@ -1083,6 +1109,24 @@ def create_args_parser(main=True):
         parser.add_argument('--monitor-router-id', type=str,
                             help='monitor\' router ID; default: same as --monitor-local-address')
         parser.add_argument('--filter_test', choices=['transit', 'ixp'], default=None)
+
+        parser.add_argument('--mup', action='store_true',
+                            help='Enable BGP-MUP (RFC 9833, SAFI 85) mode for SRv6 MUP benchmarking. '
+                                 'Requires --tester-type exa and a MUP-capable target (frr_c, gobgp).')
+        parser.add_argument('--mup-route-type', choices=['t1st', 't2st'], default='t1st',
+                            help='MUP NLRI type to inject from tester (default: t1st)')
+        parser.add_argument('--srv6-locator-name', default='loc1',
+                            help='SRv6 locator name on target (default: loc1)')
+        parser.add_argument('--srv6-locator-prefix', default='2001:db8:e::/48',
+                            help='SRv6 locator prefix on target (default: 2001:db8:e::/48)')
+        parser.add_argument('--mup-rd-base', default='100:100',
+                            help='Route Distinguisher for MUP routes (default: 100:100)')
+        parser.add_argument('--mup-rt-base', default='65001:1',
+                            help='Route Target extended community for MUP routes (default: 65001:1)')
+        parser.add_argument('--mup-endpoint-base', default='10.99.0.0',
+                            help='Base IPv4 endpoint for T1ST/T2ST routes (default: 10.99.0.0)')
+        parser.add_argument('--mup-qfi', default=9, type=int,
+                            help='QoS Flow Identifier for T1ST routes (default: 9)')
 
     parser_bench = s.add_parser('bench', help='run benchmarks')
     parser_bench.add_argument('-t', '--target', choices=['gobgp', 'bird',  'frr_c', 'rustybgp', 

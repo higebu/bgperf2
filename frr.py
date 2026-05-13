@@ -39,7 +39,23 @@ class FRRoutingTarget(FRRouting, Target):
 
     def write_config(self):
 
-        config = """hostname bgpd
+        mup_conf = self.conf.get('mup') or self.scenario_global_conf.get('mup')
+
+        if mup_conf:
+            # bgperf2's FRR target only forwards MUP routes; it never
+            # originates them, so no SRv6 locator is required.  In a
+            # production transit/PE role the locator lives in zebra
+            # (and we run bgpd with -Z anyway), so the segment-routing
+            # block would just trip the bgpd parser.
+            config = """hostname bgpd
+password zebra
+router bgp {asn}
+bgp router-id {router_id}
+no bgp ebgp-requires-policy
+no bgp default ipv4-unicast
+""".format(asn=self.conf['as'], router_id=self.conf['router-id'])
+        else:
+            config = """hostname bgpd
 password zebra
 router bgp {0}
 bgp router-id {1}
@@ -53,7 +69,7 @@ no bgp ebgp-requires-policy
   neighbor {0} disable-connected-check
   neighbor {0} timers 30 90
 """.format(local_addr, n['as']) # adjust BGP hold-timers if desired
-            if 'filter' in n:
+            if not mup_conf and 'filter' in n:
                 for p in (n['filter']['in'] if 'in' in n['filter'] else []):
                     c += '  neighbor {0} route-map {1} export\n'.format(local_addr, p)
             return c
@@ -67,19 +83,25 @@ no bgp ebgp-requires-policy
             return c
 
         neighbors = list(flatten(list(t.get('neighbors', {}).values()) for t in self.scenario_global_conf['testers'])) + [self.scenario_global_conf['monitor']]
-        
+
         with open('{0}/{1}'.format(self.host_dir, self.CONFIG_FILE_NAME), 'w') as f:
             f.write(config)
 
             for n in neighbors:
                 f.write(gen_neighbor_config(n))
 
-            f.write("  address-family ipv4 unicast\n")
-            for n in neighbors:
-                f.write(gen_address_family_neighbor(n))
-            f.write("  exit-address-family\n")
+            if mup_conf:
+                f.write("  address-family ipv4 mup\n")
+                for n in neighbors:
+                    f.write(gen_address_family_neighbor(n))
+                f.write("  exit-address-family\n")
+            else:
+                f.write("  address-family ipv4 unicast\n")
+                for n in neighbors:
+                    f.write(gen_address_family_neighbor(n))
+                f.write("  exit-address-family\n")
 
-            if 'policy' in self.scenario_global_conf:
+            if not mup_conf and 'policy' in self.scenario_global_conf:
                 seq = 10
                 for k, v in self.scenario_global_conf['policy'].items():
                     match_info = []
@@ -113,11 +135,11 @@ no bgp ebgp-requires-policy
 
                     seq += 10
 
-            if 'filter_test' in self.conf:
+            if not mup_conf and 'filter_test' in self.conf:
                 f.write(self.get_filter_test_config())
 
             # we need log level to debug so that we can find End-of-RIB
-            f.write("log stdout debug\n") 
+            f.write("log stdout debug\n")
 
     def get_filter_test_config(self): 
         file = open("filters/frr.conf", mode='r')
@@ -148,16 +170,26 @@ no bgp ebgp-requires-policy
         ret = super().exec_version_cmd()
         return ret.split('\n')[0]
     
+    def _is_mup(self):
+        mup_conf = self.conf.get('mup') or self.scenario_global_conf.get('mup')
+        return bool(mup_conf)
+
     def get_neighbors_state(self):
         neighbors_accepted = {}
         neighbors_received = {}
-        neighbor_received_output = self.local("vtysh -c 'sh ip bgp summary json'")
+        if self._is_mup():
+            cmd = "vtysh -c 'show bgp ipv4 mup summary json'"
+            section = 'ipv4Mup'
+        else:
+            cmd = "vtysh -c 'sh ip bgp summary json'"
+            section = 'ipv4Unicast'
+        neighbor_received_output = self.local(cmd)
         if neighbor_received_output:
             neighbor_received_output = json.loads(neighbor_received_output.decode('utf-8'))
 
-        for n in neighbor_received_output['ipv4Unicast']['peers'].keys():
-            rcd = neighbor_received_output['ipv4Unicast']['peers'][n]['pfxRcd'] 
-            neighbors_accepted[n] = rcd
+        peers = neighbor_received_output.get(section, {}).get('peers', {})
+        for n in peers.keys():
+            neighbors_accepted[n] = peers[n].get('pfxRcd', 0)
         return neighbors_received, neighbors_accepted
 
     def _get_EOR_from_log(self, neighbors):
@@ -166,7 +198,7 @@ no bgp ebgp-requires-policy
 
         with open(f"{self.host_dir}/bgpd.log") as f:
             log = f.readlines()
-        EOR = re.compile(r".*rcvd End-of-RIB for IPv4 Unicast from (\d+\.\d+\.\d+\.\d+)")
+        EOR = re.compile(r".*rcvd End-of-RIB for IPv4 (?:Unicast|MUP) from (\d+\.\d+\.\d+\.\d+)")
         if len(log) > 1:
             for line in log:
                 m_eor = EOR.match(line)

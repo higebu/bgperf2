@@ -17,11 +17,11 @@ class RustyBGP(Container):
         cls.dockerfile = '''
 
 FROM rust:1-bullseye AS rust_builder
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev && rm -rf /var/lib/apt/lists/*
 RUN rustup component add rustfmt
-RUN git clone https://github.com/osrg/rustybgp.git 
-# I don't know why, but a newer version of futures is required
-RUN cd rustybgp && sed -i "s/0.3.16/0.3.31/g" daemon/Cargo.toml && cargo build --release && cp target/release/rustybgpd /root
-RUN wget https://github.com/osrg/gobgp/releases/download/v3.0.0/gobgp_3.0.0_linux_amd64.tar.gz
+RUN git clone https://github.com/osrg/rustybgp.git
+RUN cd rustybgp && cargo build --release && cp target/release/rustybgpd /root
+RUN wget https://github.com/osrg/gobgp/releases/download/v4.5.0/gobgp_4.5.0_linux_amd64.tar.gz
 RUN tar xzf gobgp_*.tar.gz
 RUN cp gobgp /root
 
@@ -38,8 +38,12 @@ COPY --from=rust_builder /root/gobgp ./
 class RustyBGPTarget(RustyBGP, GoBGPTarget):
     # RustyBGP has the same config as GoBGP
     #  except some things are different
-    
+
     CONTAINER_NAME = 'bgperf_rustybgp_target'
+    # rustybgpd does not propagate peer-group afi-safis to
+    # dynamic-neighbors, so MUP capability is never advertised in that
+    # path; fall back to explicit static neighbors instead.
+    DYNAMIC_NEIGHBORS = False
 
     def __init__(self, host_dir, conf, image='bgperf/rustybgp'):
         super(GoBGPTarget, self).__init__(host_dir, conf, image=image)

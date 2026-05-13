@@ -12,7 +12,13 @@ class FRRoutingCompiled(Container):
         super(FRRoutingCompiled, self).__init__(self.CONTAINER_NAME, image, host_dir, self.GUEST_DIR, conf)
 
     @classmethod
-    def build_image(cls, force=False, tag='bgperf/frr_c', checkout='stable/8.0', nocache=False):
+    def build_image(cls, force=False, tag='bgperf/frr_c', checkout=None,
+                    repo='https://github.com/higebu/frr.git', nocache=False):
+        # 'HEAD' is the bgperf2 update default for daemons that already
+        # have it pinned in their clone URL; for frr_c we ship MUP via
+        # higebu/frr seg6-mobile so treat it as the sentinel for default.
+        if not checkout or checkout == 'HEAD':
+            checkout = 'seg6-mobile'
         # copied from https://github.com/FRRouting/frr/blob/master/docker/ubuntu-ci/Dockerfile
         #  but you have to remove any lines that include # comments
         cls.dockerfile = '''
@@ -120,8 +126,8 @@ RUN mkdir -p /etc/apt/keyrings && \
     apt-get update && apt-get install -y librtr-dev libyang2-dev libyang2-tools
 
 
-#USER frr:frr    
-RUN cd ~/ && git clone https://github.com/FRRouting/frr.git 
+#USER frr:frr
+RUN cd ~/ && git clone -b {checkout} {repo}
 
 
 
@@ -169,8 +175,8 @@ RUN sudo install -m 755 -o frr -g frr -d /var/log/frr && \
 #    sudo chown frr:frr /etc/frr /var/lib/frr /var/run/frr
 #    sudo mkdir -p /root/config && sudo chown frr:frr /root/config
 
-'''.format(checkout)
-        print("FRRoutingCompiled")
+'''.format(checkout=checkout, repo=repo)
+        print("FRRoutingCompiled: cloning {0} branch {1}".format(repo, checkout))
         super(FRRoutingCompiled, cls).build_image(force, tag, nocache)
 
 

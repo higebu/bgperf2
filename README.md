@@ -8,6 +8,7 @@ bgperf2 is a performance measurement tool for BGP implementation. This was forke
 * [How bgperf2 works](https://github.com/netenglabs/bgperf2/blob/master/docs/how_bgperf_works.md)
 * [Benchmark remote target](https://github.com/netenglabs/bgperf2/blob/master/docs/benchmark_remote_target.md)
 * [MRT injection](https://github.com/netenglabs/bgperf2/blob/master/docs/mrt.md)
+* [BGP-MUP (SRv6 MUP)](docs/mup.md)
 
 ## Updates from original bgperf
 I've changed bgperf to work with python 3 and work with new versions of all the NOSes. It actually works, the original version that this is a fork of does not work anymore because of newer version of python and each of the routing stacks.
@@ -132,6 +133,7 @@ To change a load, use following options.
 * `-e` : the number of prefix-list filter (default 0)
 * `-c` : the number of community-list filter (default 0)
 * `-x` : the number of ext-community-list filter (default 0)
+* `--mup` : enable BGP-MUP (RFC 9833, SAFI 85) mode. See [docs/mup.md](docs/mup.md).
 
 ```bash
 $ python3 bgperf2.py bench
@@ -163,8 +165,9 @@ and all of the software had changed how they interat. I'm not sure how best to m
 
 Right now that is demonstrated most readily with FRR. If you use bench -t FRR it will use a prebuilt FRRouting 
 container that is hardcoded to 7.5.1. However, I've also created another target called frr_c, which is a container
-that checks FRRouting out of git with the 8.0 tag and builds the container. This container is not automatically
-built when you do bgperf2 bench.
+that checks FRRouting out of git and builds the container. This container is not automatically
+built when you do bgperf2 bench. By default `frr_c` now clones `higebu/frr` branch `seg6-mobile`
+so that BGP-MUP (SAFI 85) is available; pass `-c <ref>` to `update -t frr_c` to override.
 
 ### Testing commercial BGP Stacks
 

@@ -44,7 +44,13 @@ class GoBGPTarget(GoBGP, Target):
     CONFIG_FILE_NAME = 'gobgpd.conf'
     DYNAMIC_NEIGHBORS = True
 
+    def _is_mup(self):
+        mup_conf = self.conf.get('mup') or self.scenario_global_conf.get('mup')
+        return bool(mup_conf)
+
     def write_config(self):
+
+        mup_enabled = self._is_mup()
 
         config = {}
         config['global'] = {
@@ -105,7 +111,9 @@ class GoBGPTarget(GoBGP, Target):
                  'transport': {'config': {'local-address': self.conf['local-address']}},
                  #'route-server': {'config': {'route-server-client': True}}
                  }
-            if 'filter' in n:
+            if mup_enabled:
+                c['afi-safis'] = [{'config': {'afi-safi-name': 'ipv4-mup'}}]
+            if not mup_enabled and 'filter' in n:
                 a = {}
                 if 'in' in n['filter']:
                     a['import-policy-list'] = n['filter']['in']
@@ -117,7 +125,11 @@ class GoBGPTarget(GoBGP, Target):
             return c
 
         if self.DYNAMIC_NEIGHBORS:
-            config['peer-groups'] = [{'config': {'peer-group-name': 'everything'}, 'timers': {'config': {'hold-time': 90}}}]
+            peer_group = {'config': {'peer-group-name': 'everything'},
+                          'timers': {'config': {'hold-time': 90}}}
+            if mup_enabled:
+                peer_group['afi-safis'] = [{'config': {'afi-safi-name': 'ipv4-mup'}}]
+            config['peer-groups'] = [peer_group]
             config['dynamic-neighbors'] = [{'config': {'prefix': '10.0.0.0/8', 'peer-group': 'everything'}}]
         else:
             config['neighbors'] = [gen_neighbor_config(n) for n in list(flatten(list(t.get('neighbors', {}).values()) for t in self.scenario_global_conf['testers'])) + [self.scenario_global_conf['monitor']]]
@@ -143,23 +155,44 @@ class GoBGPTarget(GoBGP, Target):
         return ret.split(' ')[2].strip('\n')
 
 
+    def _select_afi_safi(self, afi_safis):
+        target_name = 'ipv4-mup' if self._is_mup() else None
+        if target_name:
+            for entry in afi_safis:
+                if entry.get('config', {}).get('afi_safi_name') == target_name:
+                    return entry
+        return afi_safis[0] if afi_safis else None
+
     def get_neighbors_state(self):
         neighbors_accepted = {}
         neighbors_received = {}
-        neighbor_received_output = self.local("/root/gobgp neighbor -j")
-        if neighbor_received_output:
-            neighbor_received_output = json.loads(neighbor_received_output.decode('utf-8'))
+        try:
+            raw = self.local("/root/gobgp neighbor -j")
+            if not raw:
+                return neighbors_received, neighbors_accepted
+            data = json.loads(raw.decode('utf-8'))
+        except (json.JSONDecodeError, AttributeError):
+            return neighbors_received, neighbors_accepted
 
-        for neighbor in neighbor_received_output:
-            if 'afi_safis' in neighbor and 'accepted' in neighbor['afi_safis'][0]['state']:
-                neighbors_accepted[neighbor['state']['neighbor_address']] = neighbor['afi_safis'][0]['state']['accepted']
-            else:
-                neighbors_accepted[neighbor['state']['neighbor_address']] = 0
+        # The CLI returns a list of neighbors on success, or a dict like
+        # {"error": "rpc error: code = Unimplemented ..."} when the daemon
+        # (e.g. rustybgpd with an older bundled gobgp client) does not
+        # implement ListPeer.  Treat the latter as "no per-peer view".
+        if not isinstance(data, list):
+            return neighbors_received, neighbors_accepted
 
-            if 'afi_safis' in neighbor and 'received' in neighbor['afi_safis'][0]['state']:
-                neighbors_received[neighbor['state']['neighbor_address']] = neighbor['afi_safis'][0]['state']['received']
-            else:
-                neighbors_received[neighbor['state']['neighbor_address']] = 0
+        for neighbor in data:
+            if not isinstance(neighbor, dict):
+                continue
+            state_dict = neighbor.get('state') or {}
+            addr = state_dict.get('neighbor_address')
+            if not addr:
+                continue
+            afi_safis = neighbor.get('afi_safis') or []
+            entry = self._select_afi_safi(afi_safis)
+            af_state = (entry or {}).get('state', {})
+            neighbors_accepted[addr] = af_state.get('accepted', 0)
+            neighbors_received[addr] = af_state.get('received', 0)
 
         return neighbors_received, neighbors_accepted
 

@@ -39,10 +39,13 @@ class Monitor(GoBGP):
                 'router-id': conf['monitor']['router-id'],
             },
         }
-        config ['neighbors'] = [{'config': {'neighbor-address': conf['target']['local-address'],
-                                            'peer-as': conf['target']['as']},
-                                 'transport': {'config': {'local-address': conf['monitor']['local-address']}},
-                                 'timers': {'config': {'connect-retry': 10}}}]
+        neighbor_config = {'config': {'neighbor-address': conf['target']['local-address'],
+                                       'peer-as': conf['target']['as']},
+                           'transport': {'config': {'local-address': conf['monitor']['local-address']}},
+                           'timers': {'config': {'connect-retry': 10}}}
+        if conf.get('mup'):
+            neighbor_config['afi-safis'] = [{'config': {'afi-safi-name': 'ipv4-mup'}}]
+        config['neighbors'] = [neighbor_config]
         with open('{0}/{1}'.format(self.host_dir, 'gobgpd.conf'), 'w') as f:
             f.write(yaml.dump(config))
         self.config_name = 'gobgpd.conf'
@@ -88,6 +91,16 @@ gobgpd -t yaml -f {1}/{2} -l {3} > {1}/gobgpd.log 2>&1
 
     def stats(self, queue):
         self.stop_monitoring = False
+        mup_enabled = bool(self.config.get('mup'))
+        target_afi_safi = 'ipv4-mup' if mup_enabled else None
+
+        def select_afi_safi(afi_safis):
+            if target_afi_safi:
+                for entry in afi_safis:
+                    if entry.get('config', {}).get('afi_safi_name') == target_afi_safi:
+                        return entry
+            return afi_safis[0] if afi_safis else None
+
         def stats():
             cps = self.config['monitor']['check-points'] if 'check-points' in self.config['monitor'] else []
             while True:
@@ -100,7 +113,8 @@ gobgpd -t yaml -f {1}/{2} -l {3} > {1}/gobgpd.log 2>&1
                     continue
 
                 info['who'] = self.name
-                state = info['afi_safis'][0]['state']
+                entry = select_afi_safi(info.get('afi_safis') or [])
+                state = (entry or {}).get('state', {})
                 if 'accepted'in state and len(cps) > 0 and int(cps[0]) <= int(state['accepted']):
                     #cps.pop(0)
                     info['checked'] = True
